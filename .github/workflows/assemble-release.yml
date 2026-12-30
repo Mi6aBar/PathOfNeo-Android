@@ -1,0 +1,21 @@
+name: Verify and assemble staged release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: assemble-release
+jobs:
+  verify:
+    if: github.repository == 'Mi6aBar/PathOfNeo-Android' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Assemble verified files in the release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for file in tools/assemble_release.py SHA256SUMS.txt; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > "${file##*/}"
+          done
+          python3 assemble_release.py

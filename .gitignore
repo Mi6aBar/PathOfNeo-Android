@@ -42,3 +42,4 @@ local.properties
 /dist/
 /work/
 /Android-port/
+/.venv/
