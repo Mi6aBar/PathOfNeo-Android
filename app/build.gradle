@@ -1,0 +1,110 @@
+plugins {
+    id 'com.android.application'
+}
+
+
+
+tasks.register("prepareKotlinBuildScriptModel"){}
+
+android {
+    namespace 'com.winlator.cmod'
+
+    compileSdk 35
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId "com.winlator.neo"
+        minSdkVersion 26
+
+        // Local installation only. Wine runs executables from the private data directory.
+        //noinspection ExpiredTargetSdkVersion
+        targetSdkVersion 28
+
+        versionCode 22
+        versionName "1.0.1"
+        manifestPlaceholders = [neoLabel: "Path of Neo"]
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+
+    // Java versions: Winlator uses Java 17, Termux-X11 used 1.9
+    // Using 17 is typically fine (covers 1.9 features).
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        debug {
+            versionNameSuffix "-debug"
+            minifyEnabled false
+        }
+        packCheck {
+            initWith debug
+            applicationIdSuffix ".packcheck"
+            matchingFallbacks = ['debug']
+        }
+        release {
+            // The installed debug build has a different certificate and its own saves.
+            applicationIdSuffix ".release"
+            manifestPlaceholders = [neoLabel: "Path of Neo Release"]
+            debuggable false
+            jniDebuggable false
+            // Some inherited Winlator .png drawables contain GIF data, already compressed.
+            crunchPngs false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // Sign only the finished APK, after adding the offline game payload.
+        }
+    }
+
+
+    sourceSets.main {
+        assets.setSrcDirs(['runtime/assets','../timing/assets'])
+        jniLibs.srcDir 'runtime/lib'
+    }
+    androidResources.noCompress += ['txz', 'tzst']
+    // AGP writes the profile for our optimized DEX. Ignore Winlator's old profile.
+    androidResources.ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:dexopt'
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+
+dependencies {
+    // Winlator’s dependencies
+    implementation 'androidx.appcompat:appcompat:1.4.0'
+    implementation 'androidx.preference:preference:1.2.1'
+    implementation 'com.google.android.material:material:1.4.0'
+    implementation 'com.github.luben:zstd-jni:1.5.2-3@aar'
+    implementation 'org.tukaani:xz:1.7'
+    implementation 'org.apache.commons:commons-compress:1.20'
+    implementation 'androidx.activity:activity-ktx:1.4.0'
+    implementation 'androidx.fragment:fragment-ktx:1.4.0'
+    implementation files('libs/MidiSynth/MidiSynth.jar')
+    implementation 'androidx.recyclerview:recyclerview:1.2.0'
+    implementation 'com.squareup.retrofit2:retrofit:2.9.0'
+    implementation 'com.squareup.retrofit2:converter-gson:2.9.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.9.3'
+    implementation 'com.google.code.gson:gson:2.8.8'
+    implementation 'org.conscrypt:conscrypt-android:2.5.2'
+    implementation 'org.bouncycastle:bcprov-jdk15on:1.68'
+    implementation 'org.openjsse:openjsse:1.1.7'
+    implementation 'androidx.core:core:1.0.1'
+    implementation 'com.github.bumptech.glide:glide:4.11.0'
+    implementation 'com.kohlschutter.junixsocket:junixsocket-common:2.6.0'
+    implementation 'com.kohlschutter.junixsocket:junixsocket-native-common:2.6.0'
+    annotationProcessor 'com.github.bumptech.glide:compiler:4.11.0'
+    implementation 'com.google.android.flexbox:flexbox:3.0.0'
+    implementation 'com.google.android.material:material:1.6.1'
+}

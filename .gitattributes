@@ -1,0 +1,7 @@
+* -text
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.md text eol=lf
+*.py text eol=lf

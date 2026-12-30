@@ -1,0 +1,197 @@
+package com.winlator.cmod;
+
+import android.content.res.AssetFileDescriptor;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.Process;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.PixelCopy;
+import android.view.SurfaceView;
+
+import com.winlator.cmod.xserver.XServer;
+import org.tensorflow.lite.Interpreter;
+
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.util.HashMap;
+import java.util.Map;
+
+/** Optional local targeting aid. Reads only the game's own surface, before the overlay.
+ * The player controls firing. No frame queue and no work while the toggle is off. */
+final class NeoAim {
+    private static final int SIZE=320, COUNT=25;
+    private final SurfaceView view;
+    private final NeoControls controls;
+    private final XServer x;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private HandlerThread thread;
+    private Handler worker;
+    private Interpreter model;
+    private Bitmap frame;
+    private final float[][][] boxes=new float[1][COUNT][4];
+    private final float[][] labels=new float[1][COUNT], scores=new float[1][COUNT];
+    private final float[] count=new float[1];
+    private final Map<Integer,Object> output=new HashMap<>();
+    private ByteBuffer input;
+    private int[] pixels;
+    private int generation;
+    private long manualUntil, lastSeen;
+    private float lastX=.5f, lastY=.5f;
+    private volatile boolean closed;
+    private boolean enabled, moving, logged;
+    float targetX=-1, targetY;
+
+    NeoAim(SurfaceView view, NeoControls controls, XServer x) {
+        this.view=view;
+        this.controls=controls;
+        this.x=x;
+    }
+
+    boolean active() { return enabled; }
+
+    void setEnabled(boolean on) {
+        if (closed || on==enabled) return;
+        enabled=on;
+        generation++;
+        lastSeen=0;
+        targetX=-1;
+        controls.invalidate();
+        if (!on) return;
+        if (worker==null) {
+            thread=new HandlerThread("NeoAim",Process.THREAD_PRIORITY_BACKGROUND);
+            thread.start();
+            worker=new Handler(thread.getLooper());
+        }
+        int token=generation;
+        worker.post(() -> {
+            try {
+                if (model==null) init();
+                ui.post(() -> sample(token));
+            } catch (IOException | RuntimeException | LinkageError e) {
+                failed(e);
+            }
+        });
+    }
+
+    private void init() throws IOException {
+        try (AssetFileDescriptor asset=view.getResources().getAssets().openFd("efficientdet_lite0.tflite");
+             FileInputStream stream=new FileInputStream(asset.getFileDescriptor())) {
+            model=new Interpreter(stream.getChannel().map(FileChannel.MapMode.READ_ONLY,
+                    asset.getStartOffset(),asset.getLength()), new Interpreter.Options().setNumThreads(1));
+        }
+        frame=Bitmap.createBitmap(SIZE,SIZE,Bitmap.Config.ARGB_8888);
+        input=ByteBuffer.allocateDirect(SIZE*SIZE*3).order(ByteOrder.nativeOrder());
+        pixels=new int[SIZE*SIZE];
+        output.put(0,boxes);
+        output.put(1,labels);
+        output.put(2,scores);
+        output.put(3,count);
+        Log.i("NeoAim","Detector ready");
+    }
+
+    void manual(boolean pressed) {
+        moving=pressed;
+        lastSeen=0;
+        manualUntil=SystemClock.uptimeMillis()+300;
+        targetX=-1;
+        controls.invalidate();
+    }
+
+    private void sample(int token) {
+        if (closed || token!=generation || !enabled) return;
+        Rect bounds=view.getHolder().getSurfaceFrame();
+        int h=bounds.height(), w=bounds.width(), span=Math.min(w,Math.round(h*1.45f));
+        long start=SystemClock.uptimeMillis();
+        if (moving || start<manualUntil || h==0 || span==0 || !view.getHolder().getSurface().isValid()) {
+            ui.postDelayed(() -> sample(token),85);
+            return;
+        }
+        Rect crop=new Rect((w-span)/2,0,(w+span)/2,h);
+        try {
+            PixelCopy.request(view,crop,frame,result -> {
+                if (closed) return;
+                boolean valid=result==PixelCopy.SUCCESS;
+                if (valid) {
+                    try {
+                        frame.getPixels(pixels,0,SIZE,0,0,SIZE,SIZE);
+                        input.rewind();
+                        for (int p:pixels)
+                            input.put((byte)(p>>16)).put((byte)(p>>8)).put((byte)p);
+                        input.rewind();
+                        model.runForMultipleInputsOutputs(new Object[]{input},output);
+                    } catch (RuntimeException e) {
+                        failed(e);
+                        return;
+                    }
+                }
+                ui.post(() -> {
+                    if (closed || token!=generation) return;
+                    if (valid && !moving && start>=manualUntil && SystemClock.uptimeMillis()-start<180)
+                        track((float)span/w);
+                    ui.postAtTime(() -> sample(token),Math.max(start+90,SystemClock.uptimeMillis()+20));
+                });
+            },worker);
+        } catch (IllegalArgumentException e) {
+            ui.postDelayed(() -> sample(token),150);
+        }
+    }
+
+    private void track(float span) {
+        long now=SystemClock.uptimeMillis();
+        boolean follow=now-lastSeen<280;
+        float best=Float.MAX_VALUE, tx=-1,ty=0;
+        for (int i=0;i<Math.min(COUNT,(int)count[0]);i++) {
+            if (labels[0][i]!=0 || scores[0][i]<(follow?.27f:.34f)) continue;
+            float[] b=boxes[0][i];
+            float h=b[2]-b[0], cx=(b[1]+b[3])*.5f, cy=b[0]+h*.37f;
+            // The controlled character occupies the lower foreground in the
+            // third-person camera. Prefer upright, more distant silhouettes.
+            if (h<.065f || h>.71f || b[2]>.81f || cy<.17f || cy>.67f ||
+                    (b[3]-b[1])>h*.92f || Math.abs(cx-.5f)>.34f) continue;
+            float cost=(float)Math.hypot((cx-.5f)*1.45f,cy-.5f)-scores[0][i]*.10f;
+            if (follow) cost+=.65f*(float)Math.hypot(cx-lastX,cy-lastY);
+            if (cost<best) { best=cost; tx=cx; ty=cy; }
+        }
+        if (tx>=0) {
+            if (!logged) { Log.i("NeoAim","Target acquired"); logged=true; }
+            lastX=tx; lastY=ty; lastSeen=now;
+            targetX=.5f+(tx-.5f)*span;
+            targetY=ty;
+            int dx=correction((tx-.5f)*1.45f,34);
+            int dy=correction(ty-.5f,20);
+            if (dx!=0 || dy!=0) x.injectPointerMoveDelta(dx,dy);
+        } else targetX=-1;
+        controls.invalidate();
+    }
+
+    private static int correction(float delta,int maximum) {
+        if (Math.abs(delta)<.018f) return 0;
+        return Math.max(-maximum,Math.min(maximum,Math.round(delta*155f)));
+    }
+
+    private void failed(Throwable error) {
+        Log.w("NeoAim","Detector unavailable",error);
+        ui.post(() -> {
+            if (closed) return;
+            setEnabled(false);
+            android.widget.Toast.makeText(view.getContext(),"Не удалось включить автоприцел",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    void close() {
+        setEnabled(false);
+        closed=true;
+        if (worker!=null) worker.post(() -> {
+            if (model!=null) model.close();
+            thread.quitSafely();
+        });
+    }
+}

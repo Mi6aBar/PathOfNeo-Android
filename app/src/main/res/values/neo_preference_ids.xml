@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The local preference layouts override the AndroidX layouts that declare these IDs. -->
+    <item type="id" name="spinner" />
+    <item type="id" name="recycler_view" />
+    <item type="id" name="seekbar" />
+    <item type="id" name="seekbar_value" />
+    <item type="id" name="switchWidget" />
+</resources>
